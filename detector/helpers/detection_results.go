@@ -261,11 +261,14 @@ func (r *DetectionResults) Report(promptContext prompt.PromptContext, mode strin
 
 func (r *DetectionResults) suggestTalismanRC(filePaths []string, promptContext prompt.PromptContext, mode string) {
 	var entriesToAdd []talismanrc.FileIgnoreConfig
+	filePathsByPattern := make(map[string]gitrepo.FilePath, len(filePaths))
 	hasher := utility.MakeHasher(mode, ".")
 	for _, filePath := range filePaths {
 		currentChecksum := hasher.CollectiveSHA256Hash([]string{filePath})
-		fileIgnoreConfig := talismanrc.IgnoreFileWithChecksum(filePath, currentChecksum)
+		pattern := literalFilenamePattern(filePath)
+		fileIgnoreConfig := talismanrc.IgnoreFileWithChecksum(pattern, currentChecksum)
 		entriesToAdd = append(entriesToAdd, fileIgnoreConfig)
+		filePathsByPattern[pattern] = gitrepo.FilePath(filePath)
 	}
 
 	if promptContext.Interactive && runtime.GOOS != "windows" {
@@ -274,7 +277,7 @@ func (r *DetectionResults) suggestTalismanRC(filePaths []string, promptContext p
 		talismanrcConfig.AddIgnores(confirmedEntries)
 
 		for _, confirmedEntry := range confirmedEntries {
-			resultsDetails := r.getResultDetailsForFilePath(gitrepo.FilePath(confirmedEntry.GetFileName()))
+			resultsDetails := r.getResultDetailsForFilePath(filePathsByPattern[confirmedEntry.GetFileName()])
 			for _, failure := range resultsDetails.FailureList {
 				r.updateResultsSummary(failure.Category, true)
 			}
@@ -289,6 +292,19 @@ func (r *DetectionResults) suggestTalismanRC(filePaths []string, promptContext p
 		return
 	}
 
+}
+
+// literalFilenamePattern quotes a detected path without changing user-supplied glob patterns.
+func literalFilenamePattern(filePath string) string {
+	pattern := strings.NewReplacer(
+		`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`,
+	).Replace(filePath)
+	if pattern != filePath && !strings.ContainsRune(filePath, '/') {
+		// A glob without a slash matches basenames in any directory. Keep a
+		// generated root-level ignore tied to the file that was reviewed.
+		pattern = "./" + pattern
+	}
+	return pattern
 }
 
 func getUserConfirmation(configs []talismanrc.FileIgnoreConfig, promptContext prompt.PromptContext) []talismanrc.FileIgnoreConfig {
